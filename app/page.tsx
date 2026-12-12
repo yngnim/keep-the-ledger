@@ -1,13 +1,14 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { parseBook, storedBook, storeBook, type PersonalBook } from "./personal-book";
+import { deckCards, eventSlots, initialDeck, readDeck, retainEvents, type DeckOptions } from "./decks";
 import {
   bonusStages,
   chapters,
   chronologicalStages,
   rulebookSections,
   stageById,
-  stageEventCards,
   stages,
   type Chapter,
   type Stage,
@@ -38,6 +39,7 @@ type AppState = {
   checklist: Record<number, boolean[]>;
   heroTokens: HeroTokenState;
   eventTokens: boolean[];
+  deck: DeckOptions;
   noviceTokenCounts: NoviceTokenCounts;
   noviceTokens: boolean[];
   notes: string;
@@ -136,6 +138,7 @@ function stagePages(stage: Stage) {
 }
 
 function stageBookLabel(stage: Stage) {
+  if (stage.book === "below") return "지하 묘지 책자";
   return stage.book === "boss" ? "보스 배틀 책자" : "던전 책자";
 }
 
@@ -146,7 +149,8 @@ function stagePageLabel(stage: Stage) {
     : `${pages[0]}–${pages.at(-1)}쪽`;
 }
 
-function stagePageImage(stage: Stage, page = stage.page) {
+function stagePageImage(stage: Stage, page = stage.page, personal?: PersonalBook | null) {
+  if (stage.book === "below") return personal?.pages[page-1] ?? asset(`/assets/below-pages/page-${String(page).padStart(2,"0")}.webp`);
   return asset(
     stage.book === "boss"
       ? `/assets/boss-battle-pages/page-${String(page).padStart(2, "0")}.webp`
@@ -183,6 +187,8 @@ function automaticSetupItems(
       "비밀 산타 해금: 몬스터를 고른 뒤 각자 전리품 3장 중 1장을 오른쪽 플레이어에게 뒷면으로 줍니다. 혼자라면 3장 중 1장을 가집니다.",
     );
   }
+  if (completions[36]) items.push("장신구 해금: 던전스 빌로우 팩 I의 새 장치를 장치 덱에 포함합니다.");
+  if (completions[39] && stage.book !== "below") items.push("거짓 기억 선택 규칙: 이전 시나리오의 금고를 왕좌로 교체할 수 있습니다. 연결과 클랜별 행동은 지하 묘지 책자 6쪽을 참고하세요.");
   return items;
 }
 
@@ -222,6 +228,7 @@ const defaultState: AppState = {
   checklist: {},
   heroTokens: freshHeroTokens(),
   eventTokens: [],
+  deck: initialDeck,
   noviceTokenCounts: novicePresetCounts("beginner"),
   noviceTokens: [],
   notes: "",
@@ -236,16 +243,9 @@ function nextChronicleStage(completions: CompletionMap) {
   );
 }
 
-function eventCardCount(stage: Stage) {
-  return (stageEventCards[stage.id] ?? []).reduce(
-    (total, card) => total + card.count,
-    0,
-  );
-}
-
-function eventTokenGroups(stage: Stage) {
+function eventTokenGroups(stage: Stage, options: DeckOptions) {
   let startIndex = 0;
-  return (stageEventCards[stage.id] ?? []).map((card) => {
+  return deckCards(stage.id, options).map((card) => {
     const tokenIndexes = Array.from(
       { length: card.count },
       (_, index) => startIndex + index,
@@ -264,8 +264,8 @@ function migrateStoredState(value: unknown): AppState {
   };
   const { wave: legacyWave, ...currentFields } = parsed;
   const storedScreen = (parsed as { screen?: string }).screen;
-  const stageId = parsed.stageId ?? parsed.currentStageId ?? 1;
-  const difficulty = parsed.difficulty ?? defaultState.difficulty;
+  const stageId = stageById[parsed.stageId ?? parsed.currentStageId ?? 1]?.id ?? 1;
+  const difficulty = parsed.difficulty && Object.hasOwn(difficulties,parsed.difficulty) ? parsed.difficulty : defaultState.difficulty;
   const presetCounts = novicePresetCounts(difficulty);
   const noviceTokenCounts = Object.fromEntries(
     roomTokens.map((token) => {
@@ -277,7 +277,11 @@ function migrateStoredState(value: unknown): AppState {
       return [token.key, count];
     }),
   ) as NoviceTokenCounts;
-  const expectedEventCount = eventCardCount(stageById[stageId] ?? stageById[1]);
+  const deck = readDeck(parsed.deck);
+  const cards = deckCards(stageId, deck);
+  const legacyCounts: Record<string, number> = {"죄수":2, "침입자":2, "국왕 브루스 2세":2, "감염":2};
+  const oldCards = !parsed.deck && [23,24,27,28].includes(stageId)
+    ? cards.map(card => ({...card, count:legacyCounts[card.label] ?? card.count})) : cards;
   const expectedNoviceCount =
     parsed.novicesEnabled === false
       ? 0
@@ -305,10 +309,8 @@ function migrateStoredState(value: unknown): AppState {
     completions: { ...legacyCompletions, ...parsed.completions },
     heroTokens: parsed.heroTokens ?? freshHeroTokens(),
     noviceTokenCounts,
-    eventTokens:
-      parsed.eventTokens?.length === expectedEventCount
-        ? parsed.eventTokens
-        : Array.from({ length: expectedEventCount }, () => true),
+    deck,
+    eventTokens: retainEvents(oldCards,cards,Array.isArray(parsed.eventTokens) ? parsed.eventTokens : []),
     noviceTokens:
       legacyWave || parsed.noviceTokens?.length !== expectedNoviceCount
         ? freshNoviceTokens(
@@ -399,6 +401,7 @@ function GameConfig({
   onNoviceCount: (token: RoomTokenKey, count: number) => void;
 }) {
   const noviceCount = noviceTokenTotal(state.noviceTokenCounts);
+  const below = stageById[state.stageId].book === "below";
 
   return (
     <section className="config-panel">
@@ -408,8 +411,7 @@ function GameConfig({
           <h2>난이도</h2>
         </div>
         <p>
-          난이도는 기본 구성을 채웁니다. 신참 카드는 아래에서 직접 조절할 수
-          있습니다.
+          {below ? "던전스 빌로우는 신참 없이 시작합니다. 보스 배틀을 함께 사용하면 최대 4장까지 추가합니다." : "난이도를 고르면 신참 카드 기본 구성이 채워집니다."}
         </p>
       </div>
 
@@ -425,7 +427,7 @@ function GameConfig({
               aria-pressed={state.difficulty === key}
             >
               <strong>{difficulty.label}</strong>
-              <span>기본 {difficulty.noviceCards}장</span>
+              {!below && <span>기본 {difficulty.noviceCards}장</span>}
             </button>
           );
         })}
@@ -481,7 +483,7 @@ function GameConfig({
                     <button
                       type="button"
                       onClick={() => onNoviceCount(token.key, count + 1)}
-                      disabled={count === 3}
+                      disabled={count === 3 || (below && noviceCount >= 4)}
                       aria-label={`${token.label} 신참 카드 1장 추가`}
                     >
                       +
@@ -491,10 +493,10 @@ function GameConfig({
               );
             })}
           </div>
-          <p>
+          {!below && <p>
             난이도를 다시 선택하면 각 모양이 1장·2장·3장씩 기본 구성으로
             돌아갑니다.
-          </p>
+          </p>}
         </section>
       )}
 
@@ -573,10 +575,10 @@ function ChronicleTrack({
 
           return (
             <div className="chapter-group" key={chapter.id}>
-              {showSeriesHeading && chapter.series === "boss" && (
+              {showSeriesHeading && (chapter.series === "boss" || chapter.series === "below") && (
                 <div className="chapter-series-heading">
                   <small>확장 연대기</small>
-                  <strong>보스 배틀</strong>
+                  <strong>{chapter.series === "below" ? "던전스 빌로우" : "보스 배틀"}</strong>
                 </div>
               )}
               {showSeriesHeading && chapter.series === "bonus" && (
@@ -591,7 +593,7 @@ function ChronicleTrack({
                 className={`chapter-line ${chapter.bonus ? "bonus" : ""}`}
               >
                 <div className="chapter-label">
-                  <span>{chapter.bonus ? "H" : String(chapter.id).padStart(2, "0")}</span>
+                  <span>{chapter.bonus ? "H" : chapter.series === "below" ? `DB ${chapter.id-9}` : String(chapter.id).padStart(2, "0")}</span>
                   <div>
                     <h3>{chapter.title}</h3>
                     <small>
@@ -741,6 +743,10 @@ function SelectScreen({
       stages: stages.filter((stage) => stage.id >= 21 && stage.id <= 30),
     },
     {
+      label: "던전스 빌로우", detail: "DB01–DB06",
+      stages: stages.filter(stage => stage.book === "below"),
+    },
+    {
       label: "연말 특선",
       detail: "H1–H3",
       stages: bonusStages,
@@ -795,8 +801,10 @@ function SelectScreen({
 }
 
 function SetupScreen({
+  personal,
   state,
   resuming,
+  onDeck,
   onDifficulty,
   onNovices,
   onNoviceCount,
@@ -804,8 +812,10 @@ function SetupScreen({
   onBooklet,
   onPlay,
 }: {
+  personal: PersonalBook | null;
   state: AppState;
   resuming: boolean;
+  onDeck: (options: Partial<DeckOptions>) => void;
   onDifficulty: (difficulty: Difficulty) => void;
   onNovices: (enabled: boolean) => void;
   onNoviceCount: (token: RoomTokenKey, count: number) => void;
@@ -820,7 +830,8 @@ function SetupScreen({
     storedChecklist?.length === setupItems.length
       ? storedChecklist
       : setupItems.map(() => false);
-  const pageImage = stagePageImage(stage);
+  const pageImage = stagePageImage(stage,stage.page,personal);
+  const story = stage.book === "below" ? personal?.stories[String(stage.page)] : null;
   const currentChapter = chapters.find((chapter) =>
     chapter.stageIds.includes(stage.id),
   );
@@ -876,6 +887,21 @@ function SetupScreen({
         </aside>
       </div>
 
+      {stage.book === "below" && (
+        <section className="plain-section below-options" aria-label="진영 구성">
+          <h2>진영 구성</h2>
+          {stage.id === 39 ? <p>이 시나리오에서는 전원이 노조에 가입합니다.</p> : <>
+            <label>사신의 시종 수
+              <select value={state.deck.minions} onChange={e=>onDeck({minions:Number(e.target.value), ...(Number(e.target.value) === 4 ? {union:false} : {})})}>
+                {[0,1,2,3,4].map(n=><option key={n} value={n}>{n}명</option>)}
+              </select>
+            </label>
+            <label><input type="checkbox" checked={state.deck.union} disabled={state.deck.minions === 4} onChange={e=>onDeck({union:e.target.checked})}/>노조원이 1명 이상</label>
+          </>}
+          <p>길드 덱에 수확 {(stage.id===39 ? 0 : state.deck.minions)*2}장, 조합비 {stage.id===39 || state.deck.union ? 2 : 0}장. 노조원은 각자 전술 덱에 촘프폴리오 1장을 넣습니다.</p>
+        </section>
+      )}
+
       <div className="setup-content-layout">
         <section className="plain-section story-section">
           <div className="section-title compact">
@@ -884,7 +910,8 @@ function SetupScreen({
               <h2>이야기와 기믹</h2>
             </div>
           </div>
-          <p className="stage-story">{stage.story}</p>
+          {stage.book === "below" && <small className="edition-note">{story ? "개인판 · 원서 도입 이야기 번역" : "줄거리 · 한국어 요약"}</small>}
+          <p className="stage-story">{story || stage.story}</p>
           <div className="highlight-rule">
             <small>핵심</small>
             <strong>{stage.highlight}</strong>
@@ -925,6 +952,7 @@ function SetupScreen({
               </label>
             ))}
           </div>
+          {(stage.book === "boss" || stage.book === "below") && <DeckReference stage={stage} options={state.deck}/>}
         </section>
       </div>
 
@@ -938,12 +966,32 @@ function SetupScreen({
   );
 }
 
+function DeckReference({stage, options}: {stage: Stage; options: DeckOptions}) {
+  const format = (rebuilt: boolean) => {
+    const groups = deckCards(stage.id, {...options, rebuilt});
+    const text = groups.map(card => `${card.label} ${card.count}장`).join(" · ");
+    return text || "없음";
+  };
+  const exception: Record<number,string> = {
+    25:"두 번째 웨이브에는 연장한 임프 카드만 종류별 0–2장씩 남깁니다.",
+    36:"왕이 약제실에 들어가면 남은 요리사 카드를 뺍니다.",
+    39:"고용한 지원자는 양쪽 웨이브에 유지합니다. 봉인이 남은 채 웨이브가 끝났을 때만 전설 발키리 4장을 추가합니다.",
+  };
+  return <details className="deck-reference"><summary>웨이브별 길드 덱 확인</summary>
+    <dl><dt>1웨이브</dt><dd>{format(false)}</dd>
+    <dt>2웨이브</dt><dd>{stage.id === 25 ? "연장한 임프 카드만" : format(true)}</dd></dl>
+    {exception[stage.id] && <p>{exception[stage.id]}</p>}
+    <small>일반 영웅·신참은 제외합니다. 보스·시련 덱은 별개입니다.</small>
+  </details>;
+}
+
 function PlayScreen({
   state,
   onHeroToken,
   onEventToken,
   onNoviceToken,
   onWaveReset,
+  onDeck,
   onBooklet,
   onReward,
   onNotes,
@@ -955,6 +1003,7 @@ function PlayScreen({
   onEventToken: (index: number) => void;
   onNoviceToken: (index: number) => void;
   onWaveReset: () => void;
+  onDeck: (options: Partial<DeckOptions>) => void;
   onBooklet: () => void;
   onReward: (chapter: Chapter) => void;
   onNotes: (notes: string) => void;
@@ -978,7 +1027,9 @@ function PlayScreen({
     state.noviceTokens.length === noviceTokenCount
       ? state.noviceTokens
       : Array.from({ length: noviceTokenCount }, () => true);
-  const eventGroups = eventTokenGroups(stage);
+  const groups = eventTokenGroups(stage,state.deck);
+  const valkyries = groups.find(group=>group.label === "전설 발키리");
+  const eventGroups = groups.filter(group=>group !== valkyries);
 
   return (
     <main className="flow-page play-page">
@@ -1066,7 +1117,7 @@ function PlayScreen({
         </div>
 
         <div className="hero-token-list">
-          {heroes.map((hero) => (
+          {heroes.filter(hero => stage.id !== 22 || hero.key !== "warrior").map((hero) => (
             <article className={`hero-token-row ${hero.tone}`} key={hero.key}>
               <div className="hero-name">
                 <img src={asset(hero.image)} alt="" />
@@ -1097,6 +1148,17 @@ function PlayScreen({
         </div>
 
         <div className="extra-token-rows">
+          {valkyries && <article className="extra-token-row">
+            <div className="extra-token-name"><strong>전설 발키리</strong></div>
+            <div className="extra-token-buttons valkyrie-buttons">
+              {valkyries.tokenIndexes.map((index,i)=><button key={index} type="button"
+                className={state.eventTokens[index] === false ? "spent" : "remaining"}
+                onClick={()=>onEventToken(index)} aria-pressed={state.eventTokens[index] === false}
+                aria-label={`전설 발키리 영웅 카드 ${i+1}, ${state.eventTokens[index] === false ? "사용됨" : "남음"}`}>
+                <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M5 7l11 4 3-3 1 11-5 10-2-9-5-2 5-1-6-4 5 1zM31 7l-9 4-1 8 4-4 4-2-5 1 5-4z" fill="currentColor"/></svg>
+              </button>)}
+            </div>
+          </article>}
           {state.novicesEnabled && (
             <article className="extra-token-row novice-row">
               <div className="extra-token-name">
@@ -1139,6 +1201,28 @@ function PlayScreen({
               </div>
             </div>
             <div className="event-card-groups">
+              {stage.id === 25 && state.deck.rebuilt && (
+                <div className="deck-choices"><strong>계약을 연장한 임프 카드</strong>
+                  {["초짜 꼬맹이","썰어버리자고"].map((name,i)=><label key={name}>{name}
+                    <select value={state.deck.keptImps[i]} onChange={e=>{const keptImps: [number,number] = [...state.deck.keptImps]; keptImps[i]=Number(e.target.value); onDeck({keptImps});}}>
+                      {[0,1,2].map(n=><option key={n} value={n}>{n}장</option>)}
+                    </select>
+                  </label>)}
+                </div>
+              )}
+              {stage.id === 36 && state.deck.rebuilt && <label><input type="checkbox" checked={state.deck.chefGone} onChange={e=>onDeck({chefGone:e.target.checked})}/> 왕이 약제실에 도착해 요리사 제거</label>}
+              {stage.id === 39 && <div className="deck-choices"><strong>길드 덱에 고용한 카드</strong>
+                {["유급 인턴","슬라임 관료"].map((name,i)=><label key={name}>{name}
+                  <input type="number" min={0} max={i === 0 ? 4 : undefined} step={1} inputMode="numeric"
+                    value={state.deck.hires[i]} onChange={e=>{const hires: [number,number] = [...state.deck.hires]; hires[i]=Number(e.target.value); onDeck({hires:readDeck({hires}).hires});}}/>장</label>)}
+              </div>}
+              {stage.id === 39 && state.deck.rebuilt && <label className="deck-choices">웨이브 전환 때 실험실 봉인
+                <select value={state.deck.sealsBroken === null ? "" : state.deck.sealsBroken ? "open" : "sealed"}
+                  onChange={e=>onDeck({sealsBroken:e.target.value === "" ? null : e.target.value === "open"})}>
+                  <option value="">결과 선택</option><option value="open">둘 다 파괴 · 발키리 구출</option>
+                  <option value="sealed">봉인 남음 · 전설 발키리 4장</option>
+                </select>
+              </label>}
               {eventGroups.length ? (
                 eventGroups.map((group) => (
                   <section
@@ -1156,6 +1240,7 @@ function PlayScreen({
                             type="button"
                             className={remaining ? "remaining" : "spent"}
                             onClick={() => onEventToken(tokenIndex)}
+                            aria-pressed={!remaining}
                             aria-label={`${group.label} 이벤트 토큰 ${groupIndex + 1}, ${
                               remaining ? "남음" : "사용됨"
                             }`}
@@ -1257,9 +1342,11 @@ function RewardSizeReference({
 
 function StagePageDialog({
   stage,
+  personal,
   onClose,
 }: {
   stage: Stage | null;
+  personal: PersonalBook | null;
   onClose: () => void;
 }) {
   if (!stage) return null;
@@ -1287,7 +1374,7 @@ function StagePageDialog({
         </header>
         <div className="stage-page-scroll">
           {pages.map((page) => {
-            const pageImage = stagePageImage(stage, page);
+            const pageImage = stagePageImage(stage, page, personal);
             return (
               <figure key={page}>
                 {pages.length > 1 && <figcaption>{page}쪽</figcaption>}
@@ -1295,9 +1382,9 @@ function StagePageDialog({
                   src={pageImage}
                   alt={`${stage.title} ${stageBookLabel(stage)} ${page}쪽`}
                 />
-                <a href={pageImage} target="_blank" rel="noreferrer">
+                {!pageImage.startsWith("data:") && <a href={pageImage} target="_blank" rel="noreferrer">
                   {page}쪽 이미지만 새 창에서 보기
-                </a>
+                </a>}
               </figure>
             );
           })}
@@ -1310,22 +1397,51 @@ function StagePageDialog({
 function RulebookDialog({
   open,
   onClose,
+  personal,
+  onImport,
 }: {
   open: boolean;
   onClose: () => void;
+  personal: PersonalBook | null;
+  onImport: (book: PersonalBook)=>void;
 }) {
   const [page, setPage] = useState(1);
+  const [volume, setVolume] = useState<"player" | "below">("player");
+  const below = volume === "below";
+  const [importMessage,setImportMessage] = useState("");
+  const importFile = useRef<HTMLInputElement>(null);
+  async function attach(file?: File) {
+    if (!file) return;
+    try {
+      if (file.size > 70_000_000) throw new Error("파일 크기를 확인해 주세요.");
+      const book = parseBook(JSON.parse(await file.text()));
+      await storeBook(book); onImport(book);
+      setImportMessage("개인판을 이 기기에 저장했습니다.");
+    } catch { setImportMessage("불러오지 못했습니다. 개인판 .ktlbook 파일과 기기 저장 공간을 확인해 주세요."); }
+    if (importFile.current) importFile.current.value = "";
+  }
+  const pageCount = below ? 24 : 35;
+  const contents = below ? [
+    {title:"책자 안내", detail:"참고서 사용법", page:1},
+    {title:"구성물과 진영", detail:"수확 · 조합비 · 왕좌", page:2},
+    {title:"시련과 연대기", detail:"준비 · 시련 단계", page:5},
+    ...stages.filter(s=>s.book === "below").map(s=>({title:s.code+" "+s.title, detail:"준비 · 두 웨이브",page:s.page})),
+    {title:"결말과 해금", detail:"스포일러 · 지시가 있을 때",page:19},
+    {title:"행동 참조", detail:"확장 행동",page:24},
+  ] : rulebookSections;
+  const activeSection = contents.filter(section=>section.page <= page).at(-1);
   const pageStageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     pageStageRef.current?.scrollTo({ top: 0 });
-  }, [open, page]);
+  }, [open, page, volume]);
 
   if (!open) return null;
 
-  const pageImage = asset(
-    `/assets/rulebook-pages/page-${String(page).padStart(2, "0")}.webp`,
+  const pageImage = (below && personal?.pages[page-1]) || asset(
+    below ? `/assets/below-pages/page-${String(page).padStart(2, "0")}.webp`
+      : `/assets/rulebook-pages/page-${String(page).padStart(2, "0")}.webp`,
   );
 
   return (
@@ -1339,8 +1455,12 @@ function RulebookDialog({
       >
         <header>
           <div>
-            <small>35쪽 통합본</small>
-            <h2>플레이어 룰북</h2>
+            <small>{below ? (personal ? "24쪽 개인판 · 이 기기" : "24쪽 한국어 참고서") : "35쪽 통합본"}</small>
+            <select className="book-picker" aria-label="룰북 선택" value={volume}
+              onChange={e=>{setVolume(e.target.value === "below" ? "below" : "player");setPage(1);}}>
+              <option value="player">플레이어 룰북</option>
+              <option value="below">던전스 빌로우</option>
+            </select>
           </div>
           <button type="button" onClick={onClose} aria-label="룰북 닫기">
             ×
@@ -1348,11 +1468,11 @@ function RulebookDialog({
         </header>
         <div className="rulebook-body">
           <nav aria-label="룰북 목차">
-            {rulebookSections.map((section) => (
+            {contents.map((section) => (
               <button
                 key={section.title}
                 type="button"
-                className={page === section.page ? "active" : ""}
+                className={activeSection?.page === section.page ? "active" : ""}
                 onClick={() => setPage(section.page)}
               >
                 <span>
@@ -1373,28 +1493,33 @@ function RulebookDialog({
                 ← 이전
               </button>
               <strong>
-                {page} / 35
+                {page} / {pageCount}
               </strong>
               <button
                 type="button"
-                disabled={page === 35}
-                onClick={() => setPage((current) => Math.min(35, current + 1))}
+                disabled={page === pageCount}
+                onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
               >
                 다음 →
               </button>
               <a
-                href={`${asset("/rulebooks/player-rulebook.pdf")}#page=${page}`}
+                href={`${asset(below ? "/rulebooks/below-guide.pdf" : "/rulebooks/player-rulebook.pdf")}#page=${page}`}
                 target="_blank"
                 rel="noreferrer"
               >
-                원본 PDF ↗
+                {below && personal ? "참고서 PDF" : "PDF"} ↗
               </a>
             </div>
             <div className="rulebook-page-stage" ref={pageStageRef}>
+              {below && page === 1 && <div className="book-import">
+                <button type="button" onClick={()=>importFile.current?.click()}>{personal ? "개인판 교체" : "내 개인판 연결"}</button>
+                <span role="status">{importMessage || "원본 지도와 이야기 번역이 담긴 .ktlbook을 선택하세요. 이 기기에만 저장됩니다."}</span>
+                <input hidden type="file" accept=".ktlbook,application/json" ref={importFile} onChange={e=>void attach(e.target.files?.[0])}/>
+              </div>}
               <img
                 key={pageImage}
                 src={pageImage}
-                alt={`플레이어 룰북 ${page}쪽`}
+                alt={`${below ? "던전스 빌로우" : "플레이어 룰북"} ${page}쪽`}
                 decoding="async"
               />
             </div>
@@ -1628,6 +1753,13 @@ export default function Home() {
   const [rewardChapter, setRewardChapter] = useState<Chapter | null>(null);
   const [rewardAnnouncement, setRewardAnnouncement] = useState(false);
   const [returnHomeAfterReward, setReturnHomeAfterReward] = useState(false);
+  const [personal,setPersonal] = useState<PersonalBook | null>(null);
+
+  useEffect(()=>{
+    let mounted = true;
+    storedBook().then(book=>{if (mounted && book) setPersonal(book);}).catch(()=>undefined);
+    return ()=>{mounted=false;};
+  },[]);
 
   useEffect(() => {
     let hydrated = defaultState;
@@ -1702,6 +1834,8 @@ export default function Home() {
     update((previous) => ({
       ...previous,
       mode,
+      deck: initialDeck,
+      ...(mode === "chronicle" && stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       stageId: stage.id,
       screen: mode === "chronicle" ? "setup" : "select",
       checklist:
@@ -1724,6 +1858,8 @@ export default function Home() {
     update((previous) => ({
       ...previous,
       mode: "chronicle",
+      deck: initialDeck,
+      ...(stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       stageId,
       screen: "setup",
       checklist: {
@@ -1739,7 +1875,7 @@ export default function Home() {
 
   const setDifficulty = (difficulty: Difficulty) => {
     update((previous) => {
-      const noviceTokenCounts = novicePresetCounts(difficulty);
+      const noviceTokenCounts = activeStage.book === "below" ? previous.noviceTokenCounts : novicePresetCounts(difficulty);
       return {
         ...previous,
         difficulty,
@@ -1785,6 +1921,8 @@ export default function Home() {
     update((previous) => ({
       ...previous,
       screen: "setup",
+      deck: initialDeck,
+      ...(stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       checklist: {
         ...previous.checklist,
         [stage.id]: automaticSetupItems(stage, previous.completions).map(
@@ -1802,10 +1940,8 @@ export default function Home() {
       ...previous,
       screen: "play",
       heroTokens: freshHeroTokens(),
-      eventTokens: Array.from(
-        { length: eventCardCount(stage) },
-        () => true,
-      ),
+      deck: {...previous.deck,rebuilt:false},
+      eventTokens: eventSlots(deckCards(stage.id,{...previous.deck,rebuilt:false})).map(()=>true),
       noviceTokens: freshNoviceTokens(
         previous.noviceTokenCounts,
         previous.novicesEnabled,
@@ -1880,11 +2016,19 @@ export default function Home() {
     });
   };
 
+  const changeDeck = (changes: Partial<DeckOptions>) => {
+    update(previous => {
+      const deck = {...previous.deck,...changes};
+      return {...previous, deck, eventTokens: retainEvents(deckCards(previous.stageId,previous.deck),deckCards(previous.stageId,deck),previous.eventTokens)};
+    });
+  };
+
   const resetForWaveTwo = () => {
     update((previous) => ({
       ...previous,
       heroTokens: freshHeroTokens(),
-      eventTokens: previous.eventTokens.map(() => true),
+      deck: {...previous.deck,rebuilt:true},
+      eventTokens: eventSlots(deckCards(previous.stageId,{...previous.deck,rebuilt:true})).map(()=>true),
       noviceTokens: freshNoviceTokens(
         previous.noviceTokenCounts,
         previous.novicesEnabled,
@@ -1903,7 +2047,7 @@ export default function Home() {
     );
     const nextCompletions = { ...state.completions, [activeStage.id]: true };
     const chapterCompleted = chapter
-      ? chapterRewardUnlocked(chapter, nextCompletions)
+      ? !chapterRewardUnlocked(chapter, state.completions) && chapterRewardUnlocked(chapter, nextCompletions)
       : false;
 
     update((previous) => ({
@@ -2013,6 +2157,8 @@ export default function Home() {
       {state.screen === "setup" && (
         <SetupScreen
           state={state}
+          personal={personal}
+          onDeck={changeDeck}
           resuming={resumePlay}
           onDifficulty={setDifficulty}
           onNovices={setNovicesEnabled}
@@ -2033,6 +2179,7 @@ export default function Home() {
       {state.screen === "play" && (
         <PlayScreen
           state={state}
+          onDeck={changeDeck}
           onHeroToken={toggleHeroToken}
           onEventToken={(index) => toggleArrayToken("eventTokens", index)}
           onNoviceToken={toggleNoviceToken}
@@ -2069,10 +2216,13 @@ export default function Home() {
       />
       <RulebookDialog
         open={rulebookOpen}
+        personal={personal}
+        onImport={setPersonal}
         onClose={() => setRulebookOpen(false)}
       />
       <StagePageDialog
         stage={stagePageOpen}
+        personal={personal}
         onClose={() => setStagePageOpen(null)}
       />
       <RewardDialog

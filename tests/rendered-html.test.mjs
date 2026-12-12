@@ -143,7 +143,7 @@ test("ships the real token model, persistence, rulebooks, and static export", as
   assert.match(styles, /grid-template-columns:\s*190px minmax\(0,\s*1fr\)/);
   assert.match(styles, /width:\s*min\(1500px,\s*100%\)/);
   assert.match(styles, /\.rulebook-page-stage img\s*\{[^}]*width:\s*100%/s);
-  assert.match(serviceWorker, /keep-the-ledger-shell-v9/);
+  assert.match(serviceWorker, /keep-the-ledger-shell-v10/);
   assert.match(exportedHtml, /<title>The Ledger<\/title>/i);
   assert.match(exportedHtml, /name="robots" content="[^"]*noindex/i);
   assert.equal(robots.trim(), "User-agent: *\nDisallow: /");
