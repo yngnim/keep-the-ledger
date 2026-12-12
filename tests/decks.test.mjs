@@ -41,7 +41,7 @@ const data = load("data.ts");
 overrides.set("./data", data);
 const deck = load("decks.ts");
 overrides.set("./decks", deck);
-const { deckCards, eventSlots, readDeck, retainEvents } = deck;
+const { deckCards, eventSlots, readDeck, retainEvents, supportsWaveSelection } = deck;
 const { chronologicalStages, bonusStages, stageById, chapters } = data;
 const pageExports = "\nexport { migrateStoredState, backupStateFrom, nextChronicleStage, chapterRewardUnlocked };";
 const page = load("page.tsx", pageExports);
@@ -82,6 +82,17 @@ const counts = (...entries) => entries.map(([label,count]) => ({label,count}));
 const toPairs = cards => cards.map(({label,count}) => [label,count]);
 const withoutFaction = { minions:0, union:false };
 const namedSpent = (cards,tokens) => eventSlots(cards).filter((_,i) => tokens[i] === false);
+const waveChoiceIds = [21,24,25,27,29,30,35,36,37,38,39];
+const play = game => game.screen("PlayScreen");
+const goWave = (game,n) => play(game).onSelectWave(n);
+const resetTokens = game => play(game).onResetTokens();
+const tokensOf = ({heroTokens,noviceTokens,eventTokens}) => structuredClone({heroTokens,noviceTokens,eventTokens});
+const spentOf = game => namedSpent(deckCards(game.state.stageId,game.state.deck),game.state.eventTokens);
+const serialized = value => JSON.parse(JSON.stringify(value));
+
+test("wave selection is offered only for the eleven scenarios with different or conditional decks", () => {
+  assert.deepEqual(Object.values(stageById).filter(stage=>supportsWaveSelection(stage.id)).map(s=>s.id),waveChoiceIds);
+});
 
 // Fixtures spell out both waves independently of the live deck tables.
 const audited = [
@@ -105,15 +116,17 @@ const audited = [
   [38,[["해골 순찰",2],["최종 면접",2]],[["해골",4]]],
 ];
 for (const [id,first,second] of audited) {
-  test((stageById[id].code ?? id) + " — initial deck and actual wave-reset action", () => {
+  test((stageById[id].code ?? id) + " — initial deck, correct second deck, and explicit full-token reset", () => {
     assert.deepEqual(toPairs(hand(id,withoutFaction)), first);
     const oldHero = {sword:false, eye:false, bone:false, hat:false};
     const spent = first.flatMap(([,n]) => Array(n).fill(false));
     const actual = openAt({screen:"play", stageId:id, deck:withoutFaction, eventTokens:spent,
       heroTokens:Object.fromEntries(["warrior","archer","rogue","mage"].map(h=>[h,oldHero])),
       noviceTokenCounts:{sword:0,eye:2,bone:1,hat:0}, noviceTokens:[false,false,false], notes:"keep me"});
-    actual.screen("PlayScreen").onWaveReset();
+    if (waveChoiceIds.includes(id)) goWave(actual,2);
+    resetTokens(actual);
     const after = deckCards(id,actual.state.deck);
+    assert.equal(actual.state.deck.rebuilt,waveChoiceIds.includes(id));
     assert.deepEqual(toPairs(after),second);
     assert.deepEqual(actual.state.eventTokens,second.flatMap(([,n]) => Array(n).fill(true)));
     assert.ok(Object.values(actual.state.heroTokens).flatMap(Object.values).every(v=>v === true));
@@ -178,9 +191,9 @@ test("slot identity survives removing the preceding group, growing a group and r
   assert.deepEqual(namedSpent(after,used),["고용/0","남는 카드/1"]);
 });
 
-test("DB06: reset refills hired cards, adding hires later keeps spent tokens, backup retains unresolved branch", () => {
+test("DB06: first switch refills hired cards, adding hires keeps spent slots, backup retains unresolved branch", () => {
   const game = openAt({stageId:39,screen:"play",deck:{hires:[2,1]},eventTokens:[false,false,false,false,false],notes:"in play"});
-  game.screen("PlayScreen").onWaveReset();
+  goWave(game,2);
   assert.equal(game.state.deck.sealsBroken,null);
   assert.deepEqual(game.state.eventTokens,[true,true,true,true,true]);
   game.screen("PlayScreen").onEventToken(3); // second intern
@@ -196,6 +209,137 @@ test("DB06: reset refills hired cards, adding hires later keeps spent tokens, ba
     assert.deepEqual(spent(),["유급 인턴/1","슬라임 관료/0"]);
     assert.equal(eventSlots(deckCards(39,game.state.deck)).filter(k=>k.startsWith("전설 발키리/")).length,choice===false?4:0);
   }
+});
+
+test("wave visits keep independent hero, novice and event checkmarks; revisiting current tab is a no-op", () => {
+  const game = openAt({stageId:24,screen:"play",difficulty:"expert",novicesEnabled:true,
+    noviceTokenCounts:{sword:0,eye:2,bone:1,hat:0},deck:{},notes:"판을 바꿔도 유지"});
+  play(game).onHeroToken("mage","sword");
+  play(game).onNoviceToken(1);
+  play(game).onEventToken(2);
+  const one = tokensOf(game.state);
+  const previousOne = game.state;
+  goWave(game,1);
+  assert.equal(game.state,previousOne);
+  assert.deepEqual(tokensOf(game.state),one);
+  assert.deepEqual(spentOf(game),["침입자/2"]);
+
+  goWave(game,2);
+  assert.deepEqual(game.state.eventTokens,[true,true,true,true]);
+  assert.deepEqual(game.state.noviceTokens,[true,true,true]);
+  assert.equal(game.state.heroTokens.mage.sword,true);
+  play(game).onHeroToken("warrior","bone");
+  play(game).onNoviceToken(0);
+  play(game).onEventToken(1);
+  const two = tokensOf(game.state);
+  const previousTwo = game.state;
+  goWave(game,2);
+  assert.equal(game.state,previousTwo);
+  assert.deepEqual(tokensOf(game.state),two);
+  assert.deepEqual(spentOf(game),["배신자/1"]);
+
+  goWave(game,1);
+  assert.deepEqual(tokensOf(game.state),one);
+  goWave(game,2);
+  assert.deepEqual(tokensOf(game.state),two);
+  assert.equal(game.state.notes,"판을 바꿔도 유지");
+
+  // Exercise a real envelope (and the normal local-save reload path), not a reference copy.
+  const restored = openAt(page.backupStateFrom(serialized({format:"keep-the-ledger-backup",version:1,state:game.state})));
+  assert.equal(restored.state.deck.rebuilt,true);
+  assert.deepEqual(tokensOf(restored.state),two);
+  goWave(restored,1);
+  assert.deepEqual(tokensOf(restored.state),one);
+  goWave(restored,2);
+  assert.deepEqual(tokensOf(restored.state),two);
+});
+
+test("resetting wave 2 refills its current deck without touching wave 1; resetting wave 1 starts a new attempt", () => {
+  const counts = {sword:2,eye:0,bone:1,hat:0};
+  const progress = completed([...base,...boss]);
+  const game = openAt({stageId:39,screen:"play",difficulty:"challenger",novicesEnabled:true,
+    noviceTokenCounts:counts,deck:{hires:[4,3]},completions:progress,checklist:{39:[true,false]},notes:"남겨 둘 메모"});
+  play(game).onEventToken(7); // union x2, intern x4, bureaucrat index 1
+  play(game).onHeroToken("mage","eye");
+  play(game).onNoviceToken(2);
+  const first = tokensOf(game.state);
+  goWave(game,2);
+  play(game).onDeck({sealsBroken:false});
+  assert.deepEqual(toPairs(deckCards(39,game.state.deck)),[["전설 발키리",4],["조합비",2],["유급 인턴",4],["슬라임 관료",3]]);
+  play(game).onEventToken(2);
+  play(game).onHeroToken("archer","hat");
+  play(game).onNoviceToken(0);
+  resetTokens(game);
+  assert.equal(game.state.deck.rebuilt,true);
+  assert.equal(game.state.deck.sealsBroken,false);
+  assert.deepEqual(game.state.deck.hires,[4,3]);
+  assert.deepEqual(game.state.eventTokens,Array(13).fill(true));
+  assert.equal(game.state.heroTokens.archer.hat,true);
+  assert.deepEqual(game.state.noviceTokens,Array(3).fill(true));
+
+  // Leave a distinct W2 mark. It must not come back in the next attempt.
+  play(game).onEventToken(5);
+  goWave(game,1);
+  assert.deepEqual(tokensOf(game.state),first);
+  resetTokens(game);
+  assert.equal(game.state.deck.rebuilt,false);
+  assert.deepEqual(game.state.deck.hires,[0,0]);
+  assert.equal(game.state.deck.sealsBroken,null);
+  assert.deepEqual(game.state.eventTokens,[true,true]); // union dues only
+  assert.equal(game.state.heroTokens.mage.eye,true);
+  assert.deepEqual(game.state.noviceTokens,Array(3).fill(true));
+  assert.deepEqual(game.state.completions,progress);
+  assert.deepEqual(game.state.checklist,{39:[true,false]});
+  assert.equal(game.state.notes,"남겨 둘 메모");
+  assert.equal(game.state.difficulty,"challenger");
+  assert.equal(game.state.novicesEnabled,true);
+  assert.deepEqual(game.state.noviceTokenCounts,counts);
+  goWave(game,2);
+  assert.equal(game.state.deck.sealsBroken,null);
+  assert.deepEqual(game.state.deck.hires,[0,0]);
+  assert.deepEqual(game.state.eventTokens,[true,true]);
+});
+
+for (const [id,branch,afterReset,firstCards,secondCards] of [
+  [25,{keptImps:[2,1]},{keptImps:[0,0]},[["초짜 꼬맹이",2],["썰어버리자고",2]],[]],
+  [36,{chefGone:true},{chefGone:false},[["요리사",2],["수확",4]],[["요리사",2],["수확",4]]],
+]) {
+  test("new W1 attempt clears the previous W2 condition for " + id + " but preserves the original setup", () => {
+    const game = openAt({stageId:id,screen:"play",novicesEnabled:false,notes:"기존 메모",deck:{minions:2,union:false}});
+    goWave(game,2);
+    play(game).onDeck(branch);
+    resetTokens(game);
+    for (const [key,val] of Object.entries(branch)) assert.deepEqual(game.state.deck[key],val);
+    goWave(game,1);
+    resetTokens(game);
+    assert.equal(game.state.deck.rebuilt,false);
+    assert.equal(game.state.deck.minions,2);
+    assert.equal(game.state.deck.union,false);
+    assert.equal(game.state.novicesEnabled,false);
+    assert.deepEqual(game.state.noviceTokens,[]);
+    assert.equal(game.state.notes,"기존 메모");
+    assert.deepEqual(toPairs(deckCards(id,game.state.deck)),firstCards);
+    goWave(game,2);
+    for (const [key,val] of Object.entries(afterReset)) assert.deepEqual(game.state.deck[key],val);
+    assert.deepEqual(toPairs(deckCards(id,game.state.deck)),secondCards);
+    assert.ok(game.state.eventTokens.every(Boolean));
+  });
+}
+
+test("an existing play record with rebuilt=true but no wave snapshots keeps its W2 checkmarks", () => {
+  const old = {stageId:27,screen:"play",deck:{rebuilt:true},eventTokens:[false,true,false,true],
+    novicesEnabled:true,noviceTokenCounts:{sword:1,eye:1,bone:0,hat:0},noviceTokens:[false,true],
+    completions:{21:true},notes:"스냅샷 없는 예전 백업"};
+  const game = openAt(page.backupStateFrom(old));
+  assert.equal(game.state.deck.rebuilt,true);
+  assert.deepEqual(spentOf(game),["슬라임 관료/0","슬라임 관료/2"]);
+  const previous = tokensOf(game.state);
+  goWave(game,1);
+  assert.deepEqual(game.state.eventTokens,Array(5).fill(true));
+  goWave(game,2);
+  assert.deepEqual(tokensOf(game.state),previous);
+  assert.equal(game.state.notes,old.notes);
+  assert.deepEqual(game.state.completions,{21:true});
 });
 
 test("legacy result map imports only wins, preserves explicit edits/notes, and advances into Boss Battles", () => {

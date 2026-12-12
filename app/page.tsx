@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { parseBook, storedBook, storeBook, type PersonalBook } from "./personal-book";
-import { deckCards, eventSlots, initialDeck, readDeck, retainEvents, type DeckOptions } from "./decks";
+import { deckCards, eventSlots, initialDeck, readDeck, retainEvents, supportsWaveSelection, type DeckOptions } from "./decks";
 import {
   bonusStages,
   chapters,
@@ -22,6 +22,11 @@ type RoomTokenKey = "sword" | "eye" | "bone" | "hat";
 type CompletionMap = Record<number, boolean>;
 type HeroTokenState = Record<HeroKey, Record<RoomTokenKey, boolean>>;
 type NoviceTokenCounts = Record<RoomTokenKey, number>;
+type Wave = 1 | 2;
+type TrackerSnapshot = {
+  deck: DeckOptions; heroTokens: HeroTokenState; eventTokens: boolean[];
+  noviceTokens: boolean[]; noviceTokenCounts: NoviceTokenCounts;
+};
 type BackupEnvelope = {
   format: "keep-the-ledger-backup";
   version: 1;
@@ -40,6 +45,7 @@ type AppState = {
   heroTokens: HeroTokenState;
   eventTokens: boolean[];
   deck: DeckOptions;
+  otherWave?: TrackerSnapshot;
   noviceTokenCounts: NoviceTokenCounts;
   noviceTokens: boolean[];
   notes: string;
@@ -218,6 +224,51 @@ function freshNoviceTokens(counts: NoviceTokenCounts, enabled: boolean) {
     : [];
 }
 
+function fullTracker(s: AppState, deck: DeckOptions) {
+  return {
+    deck, heroTokens: freshHeroTokens(),
+    eventTokens: eventSlots(deckCards(s.stageId,deck)).map(()=>true),
+    noviceTokens: freshNoviceTokens(s.noviceTokenCounts,s.novicesEnabled),
+  };
+}
+
+function snapshot(s: AppState): TrackerSnapshot {
+  return {deck:s.deck, heroTokens:s.heroTokens, eventTokens:s.eventTokens,
+    noviceTokens:s.noviceTokens, noviceTokenCounts:s.noviceTokenCounts};
+}
+
+function checkedSnapshot(value: TrackerSnapshot | undefined, active: DeckOptions, stageId: number) {
+  if (!value || !supportsWaveSelection(stageId) || !value.deck ||
+      value.deck.rebuilt !== !active.rebuilt || !Array.isArray(value.eventTokens) ||
+      !Array.isArray(value.noviceTokens) || !value.heroTokens || !value.noviceTokenCounts) return undefined;
+  if (!heroes.every(h=>roomTokens.every(t=>typeof value.heroTokens[h.key]?.[t.key] === "boolean")) ||
+      !roomTokens.every(t=>Number.isInteger(value.noviceTokenCounts[t.key]) && value.noviceTokenCounts[t.key]>=0 && value.noviceTokenCounts[t.key]<=3))
+    return undefined;
+  const deck=readDeck(value.deck);
+  return {deck, heroTokens:value.heroTokens, noviceTokenCounts:value.noviceTokenCounts,
+    eventTokens:eventSlots(deckCards(stageId,deck)).map((_,i)=>value.eventTokens[i]!==false),
+    noviceTokens:value.noviceTokens.slice(0,12).map(x=>x!==false)};
+}
+
+function switchTrackerWave(s: AppState, wave: Wave): AppState {
+  const rebuilt = wave === 2;
+  if (s.deck.rebuilt === rebuilt || !supportsWaveSelection(s.stageId)) return s;
+  const saved = s.otherWave;
+  const baseline = rebuilt ? s.deck : initialDeck;
+  const deck = {...(saved?.deck ?? baseline), minions:s.deck.minions, union:s.deck.union, rebuilt};
+  const next = {...s,...fullTracker(s,deck),otherWave:snapshot(s)};
+  if (saved) {
+    next.heroTokens = saved.heroTokens;
+    next.eventTokens = retainEvents(deckCards(s.stageId,saved.deck),deckCards(s.stageId,deck),saved.eventTokens);
+    // A player can revisit setup and change the novice mix between views.
+    next.noviceTokens = s.novicesEnabled
+      ? retainEvents(roomTokens.map(t=>({label:t.key,count:saved.noviceTokenCounts[t.key]})),
+                     roomTokens.map(t=>({label:t.key,count:s.noviceTokenCounts[t.key]})),saved.noviceTokens)
+      : [];
+  }
+  return next;
+}
+
 const defaultState: AppState = {
   screen: "home",
   mode: "chronicle",
@@ -278,6 +329,7 @@ function migrateStoredState(value: unknown): AppState {
     }),
   ) as NoviceTokenCounts;
   const deck = readDeck(parsed.deck);
+  if (!supportsWaveSelection(stageId)) deck.rebuilt=false;
   const cards = deckCards(stageId, deck);
   const legacyCounts: Record<string, number> = {"죄수":2, "침입자":2, "국왕 브루스 2세":2, "감염":2};
   const oldCards = !parsed.deck && [23,24,27,28].includes(stageId)
@@ -310,6 +362,7 @@ function migrateStoredState(value: unknown): AppState {
     heroTokens: parsed.heroTokens ?? freshHeroTokens(),
     noviceTokenCounts,
     deck,
+    otherWave: checkedSnapshot(parsed.otherWave,deck,stageId),
     eventTokens: retainEvents(oldCards,cards,Array.isArray(parsed.eventTokens) ? parsed.eventTokens : []),
     noviceTokens:
       legacyWave || parsed.noviceTokens?.length !== expectedNoviceCount
@@ -990,7 +1043,8 @@ function PlayScreen({
   onHeroToken,
   onEventToken,
   onNoviceToken,
-  onWaveReset,
+  onResetTokens,
+  onSelectWave,
   onDeck,
   onBooklet,
   onReward,
@@ -1002,7 +1056,8 @@ function PlayScreen({
   onHeroToken: (hero: HeroKey, token: RoomTokenKey) => void;
   onEventToken: (index: number) => void;
   onNoviceToken: (index: number) => void;
-  onWaveReset: () => void;
+  onResetTokens: () => void;
+  onSelectWave: (wave: Wave) => void;
   onDeck: (options: Partial<DeckOptions>) => void;
   onBooklet: () => void;
   onReward: (chapter: Chapter) => void;
@@ -1094,14 +1149,21 @@ function PlayScreen({
             <small>UNDERGROUND MARKET</small>
             <h2>침입 토큰</h2>
           </div>
-          <button className="wave-reset" type="button" onClick={onWaveReset}>
-            2웨이브 초기화
-          </button>
+          <div className="tracker-actions">
+            {supportsWaveSelection(stage.id) && <div className="wave-choice" role="group" aria-label="길드 덱 웨이브">
+              {([1,2] as const).map(wave=><button type="button" key={wave}
+                aria-pressed={state.deck.rebuilt === (wave===2)}
+                onClick={()=>onSelectWave(wave)}>{wave}웨이브</button>)}
+            </div>}
+            <button className="wave-reset" type="button" onClick={onResetTokens}>
+              초기화
+            </button>
+          </div>
         </div>
 
         <p className="tracker-guide">
           길드 덱에 남은 카드를 표시합니다. 카드가 발생할 때마다 해당 토큰을
-          끄세요.
+          끄세요.{supportsWaveSelection(stage.id) && " 재도전하려면 1웨이브를 선택한 뒤 초기화를 누르세요."}
         </p>
 
         <div className="token-legend" aria-label="방 종류 토큰 범례">
@@ -1847,6 +1909,7 @@ export default function Home() {
       ...previous,
       mode,
       deck: initialDeck,
+      otherWave: undefined,
       ...(mode === "chronicle" && stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       stageId: stage.id,
       screen: mode === "chronicle" ? "setup" : "select",
@@ -1871,6 +1934,7 @@ export default function Home() {
       ...previous,
       mode: "chronicle",
       deck: initialDeck,
+      otherWave: undefined,
       ...(stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       stageId,
       screen: "setup",
@@ -1934,6 +1998,7 @@ export default function Home() {
       ...previous,
       screen: "setup",
       deck: initialDeck,
+      otherWave: undefined,
       ...(stage.book === "below" ? {novicesEnabled:false,noviceTokenCounts:novicePresetCounts("beginner")} : {}),
       checklist: {
         ...previous.checklist,
@@ -1952,6 +2017,7 @@ export default function Home() {
       ...previous,
       screen: "play",
       heroTokens: freshHeroTokens(),
+      otherWave: undefined,
       deck: {...previous.deck,rebuilt:false},
       eventTokens: eventSlots(deckCards(stage.id,{...previous.deck,rebuilt:false})).map(()=>true),
       noviceTokens: freshNoviceTokens(
@@ -2035,17 +2101,13 @@ export default function Home() {
     });
   };
 
-  const resetForWaveTwo = () => {
-    update((previous) => ({
-      ...previous,
-      heroTokens: freshHeroTokens(),
-      deck: {...previous.deck,rebuilt:true},
-      eventTokens: eventSlots(deckCards(previous.stageId,{...previous.deck,rebuilt:true})).map(()=>true),
-      noviceTokens: freshNoviceTokens(
-        previous.noviceTokenCounts,
-        previous.novicesEnabled,
-      ),
-    }));
+  const resetTokens = () => {
+    update(previous => {
+      // Retrying from wave one discards outcomes of the previous attempt, not setup.
+      const deck = previous.deck.rebuilt ? previous.deck :
+        {...initialDeck,minions:previous.deck.minions,union:previous.deck.union};
+      return {...previous,...fullTracker(previous,deck),otherWave:deck.rebuilt ? previous.otherWave : undefined};
+    });
   };
 
   const finishGame = (cleared: boolean) => {
@@ -2195,7 +2257,11 @@ export default function Home() {
           onHeroToken={toggleHeroToken}
           onEventToken={(index) => toggleArrayToken("eventTokens", index)}
           onNoviceToken={toggleNoviceToken}
-          onWaveReset={resetForWaveTwo}
+          onResetTokens={resetTokens}
+          onSelectWave={wave=>{
+            if (state.deck.rebuilt !== (wave===2) && supportsWaveSelection(state.stageId))
+              update(previous=>switchTrackerWave(previous,wave));
+          }}
           onBooklet={() => setStagePageOpen(activeStage)}
           onReward={(chapter) => {
             setRewardChapter(chapter);

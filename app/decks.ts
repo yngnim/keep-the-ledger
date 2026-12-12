@@ -34,6 +34,10 @@ const replacementDecks: Record<number, ScenarioEventCard[]> = {
   39: [],
 };
 
+// BB25 and DB03 change conditionally even if both initial lists happen to match.
+export const supportsWaveSelection = (stageId: number) =>
+  Object.hasOwn(replacementDecks, stageId) || stageId === 25 || stageId === 36;
+
 export function deckCards(id: number, options: DeckOptions) {
   let cards = stageEventCards[id] ?? [];
   if (options.rebuilt) {

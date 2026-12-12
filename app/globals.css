@@ -1438,9 +1438,24 @@ small {
 }
 
 .invasion-section .section-title {
+  flex-wrap: wrap;
+  row-gap: .65rem;
   padding-bottom: 20px;
   border-bottom: 1px solid var(--line);
 }
+
+.tracker-actions, .wave-choice {
+  display: inline-flex; align-items: center;
+}
+.tracker-actions { gap: .65rem; flex-wrap: wrap; }
+.wave-choice { padding: 2px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.wave-choice button {
+  min-height: 36px; padding: 0 .72rem; border: 0; border-radius: 7px;
+  background: transparent; color: var(--ink-soft); font: inherit; font-size: .875rem; cursor: pointer;
+}
+.wave-choice button[aria-pressed="true"] { background: var(--forest); color: white; font-weight: 700; }
+.tracker-actions button:focus-visible { outline: 2px solid var(--forest); outline-offset: 2px; }
+@media(max-width:540px) { .wave-choice button, .tracker-actions .wave-reset { min-height: 44px; } }
 
 .wave-reset {
   min-height: 38px;
