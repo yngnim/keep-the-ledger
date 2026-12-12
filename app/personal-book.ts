@@ -3,18 +3,28 @@ export type PersonalBook = {
   version: 1;
   pages: string[];
   stories: Record<string, string>;
+  originalPages?: Record<string, string>;
 };
+
+const webpImage = (value: unknown): value is string =>
+  typeof value === "string" && /^data:image\/webp;base64,UklGR[A-Za-z0-9+/]+=*$/.test(value);
 
 export function parseBook(raw: unknown): PersonalBook {
   const book = raw as Partial<PersonalBook> | null;
   if (book?.format !== "keep-the-ledger:personal-book" || book.version !== 1 ||
       !Array.isArray(book.pages) || book.pages.length !== 24 ||
-      !book.pages.every(page=>typeof page === "string" && /^data:image\/webp;base64,UklGR[A-Za-z0-9+/]+=*$/.test(page)) ||
+      !book.pages.every(webpImage) ||
       !book.stories || typeof book.stories !== "object" || Array.isArray(book.stories) ||
       !["3","7","8","9","10","11","12","13","14","15","16","17","18"].every(p=>typeof book.stories?.[p] === "string")) {
     throw new Error("던전스 빌로우 개인판 파일을 확인해 주세요.");
   }
-  return {format: book.format, version: 1, pages:book.pages, stories:book.stories};
+  const originals = book.originalPages;
+  if (originals !== undefined && (!originals || typeof originals !== "object" || Array.isArray(originals) ||
+      Object.keys(originals).length !== 12 || !Array.from({length:12},(_,i)=>i+7).every(n=>webpImage(originals[String(n)])))) {
+    throw new Error("원문 시나리오 12쪽을 확인해 주세요.");
+  }
+  return {format: book.format, version: 1, pages:book.pages, stories:book.stories,
+          ...(originals ? {originalPages:originals} : {})};
 }
 
 function bookDatabase() {

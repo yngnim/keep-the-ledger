@@ -25,6 +25,18 @@ function load(file, testExports = "", readDependency = (id) => overrides.get(id)
 }
 overrides.set("./below", load("below.ts"));
 overrides.set("./personal-book", load("personal-book.ts"));
+test("private scenario sheets accept legacy Korean-only books and only complete, safe sets of originals", () => {
+  const {parseBook}=overrides.get("./personal-book");
+  const pages=Array.from({length:24},()=>"data:image/webp;base64,UklGRg==");
+  const scenarios=Array.from({length:12},(_,i)=>String(i+7));
+  const stories=Object.fromEntries(["3",...scenarios].map(n=>[n,"이야기"]));
+  const old={format:"keep-the-ledger:personal-book",version:1,pages,stories};
+  const originals=Object.fromEntries(scenarios.map(n=>[n,pages[0]]));
+  assert.deepEqual(parseBook(old),old);
+  assert.deepEqual(parseBook({...old,originalPages:originals}).originalPages,originals);
+  assert.throws(()=>parseBook({...old,originalPages:{"7":pages[0]}}));
+  assert.throws(()=>parseBook({...old,originalPages:{...originals,10:"https://example.com/page.webp"}}));
+});
 const data = load("data.ts");
 overrides.set("./data", data);
 const deck = load("decks.ts");

@@ -1340,6 +1340,13 @@ function RewardSizeReference({
   );
 }
 
+function PageLanguage({original,onChange}: {original:boolean; onChange:(v:boolean)=>void}) {
+  return <div role="group" className="page-language" aria-label="책자 지면 언어">
+    <button type="button" aria-pressed={!original} onClick={()=>onChange(false)}>한글판</button>
+    <button type="button" aria-pressed={original} onClick={()=>onChange(true)}>스페인어 원문</button>
+  </div>;
+}
+
 function StagePageDialog({
   stage,
   personal,
@@ -1349,8 +1356,10 @@ function StagePageDialog({
   personal: PersonalBook | null;
   onClose: () => void;
 }) {
+  const [original,setOriginal] = useState(false);
   if (!stage) return null;
   const pages = stagePages(stage);
+  const compare = stage.book === "below" && pages.every(n=>personal?.originalPages?.[n]);
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={onClose}>
@@ -1368,19 +1377,20 @@ function StagePageDialog({
             </small>
             <h2>{stage.title}</h2>
           </div>
+          {compare && <PageLanguage original={original} onChange={setOriginal}/>}
           <button type="button" onClick={onClose} aria-label="책자 닫기">
             ×
           </button>
         </header>
         <div className="stage-page-scroll">
           {pages.map((page) => {
-            const pageImage = stagePageImage(stage, page, personal);
+            const pageImage = (compare && original && personal?.originalPages?.[page]) || stagePageImage(stage, page, personal);
             return (
               <figure key={page}>
                 {pages.length > 1 && <figcaption>{page}쪽</figcaption>}
                 <img
                   src={pageImage}
-                  alt={`${stage.title} ${stageBookLabel(stage)} ${page}쪽`}
+                  alt={`${stage.title} ${stageBookLabel(stage)} ${page}쪽${compare && original ? " 스페인어 원문" : ""}`}
                 />
                 {!pageImage.startsWith("data:") && <a href={pageImage} target="_blank" rel="noreferrer">
                   {page}쪽 이미지만 새 창에서 보기
@@ -1406,6 +1416,7 @@ function RulebookDialog({
   onImport: (book: PersonalBook)=>void;
 }) {
   const [page, setPage] = useState(1);
+  const [original,setOriginal] = useState(false);
   const [volume, setVolume] = useState<"player" | "below">("player");
   const below = volume === "below";
   const [importMessage,setImportMessage] = useState("");
@@ -1417,7 +1428,7 @@ function RulebookDialog({
       const book = parseBook(JSON.parse(await file.text()));
       await storeBook(book); onImport(book);
       setImportMessage("개인판을 이 기기에 저장했습니다.");
-    } catch { setImportMessage("불러오지 못했습니다. 개인판 .ktlbook 파일과 기기 저장 공간을 확인해 주세요."); }
+    } catch { setImportMessage("불러오지 못했습니다. 개인판 JSON 파일과 기기 저장 공간을 확인해 주세요."); }
     if (importFile.current) importFile.current.value = "";
   }
   const pageCount = below ? 24 : 35;
@@ -1439,7 +1450,8 @@ function RulebookDialog({
 
   if (!open) return null;
 
-  const pageImage = (below && personal?.pages[page-1]) || asset(
+  const originalPage = below ? personal?.originalPages?.[page] : undefined;
+  const pageImage = (original && originalPage) || (below && personal?.pages[page-1]) || asset(
     below ? `/assets/below-pages/page-${String(page).padStart(2, "0")}.webp`
       : `/assets/rulebook-pages/page-${String(page).padStart(2, "0")}.webp`,
   );
@@ -1502,24 +1514,24 @@ function RulebookDialog({
               >
                 다음 →
               </button>
-              <a
+              {originalPage ? <PageLanguage original={original} onChange={setOriginal}/> : <a
                 href={`${asset(below ? "/rulebooks/below-guide.pdf" : "/rulebooks/player-rulebook.pdf")}#page=${page}`}
                 target="_blank"
                 rel="noreferrer"
               >
                 {below && personal ? "참고서 PDF" : "PDF"} ↗
-              </a>
+              </a>}
             </div>
             <div className="rulebook-page-stage" ref={pageStageRef}>
               {below && page === 1 && <div className="book-import">
                 <button type="button" onClick={()=>importFile.current?.click()}>{personal ? "개인판 교체" : "내 개인판 연결"}</button>
-                <span role="status">{importMessage || "원본 지도와 이야기 번역이 담긴 .ktlbook을 선택하세요. 이 기기에만 저장됩니다."}</span>
-                <input hidden type="file" accept=".ktlbook,application/json" ref={importFile} onChange={e=>void attach(e.target.files?.[0])}/>
+                <span role="status">{importMessage || "개인판 JSON 파일을 선택하세요. 책자는 이 기기에만 저장됩니다."}</span>
+                <input hidden type="file" ref={importFile} onChange={e=>void attach(e.target.files?.[0])}/>
               </div>}
               <img
                 key={pageImage}
                 src={pageImage}
-                alt={`${below ? "던전스 빌로우" : "플레이어 룰북"} ${page}쪽`}
+                alt={`${below ? "던전스 빌로우" : "플레이어 룰북"} ${page}쪽${original && originalPage ? " 스페인어 원문" : ""}`}
                 decoding="async"
               />
             </div>
