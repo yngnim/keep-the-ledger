@@ -2119,6 +2119,14 @@ small {
   cursor: pointer;
 }
 .below-options { margin-block: 14px; }
+.faction-note summary { cursor:pointer; color:var(--forest); font-weight:600; }
+.faction-note { font-size:.92rem; }
+.book-tools { display:flex; justify-self:end; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:5px; }
+.reward-notes { text-align:start; padding-inline-start:1.2rem; line-height:1.5; }
+.reward-notes li+li { margin-block-start:.5rem; }
+.reward-dialog:has(.reward-notes) { max-height:85dvh; overflow:auto; }
+.source-library .rulebook-page-toolbar select { min-height:34px; border:1px solid var(--line-strong); border-radius:6px; background:var(--surface); color:var(--ink); font:inherit; font-size:.85rem; }
+.source-library .rulebook-page-toolbar button:last-child { justify-self:end; }
 .below-options h2 { margin: 0 0 10px; font-size: 1.05rem; }
 .below-options label, .deck-choices label, label.deck-choices {
   display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-right: 14px;

@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { parseBook, storedBook, storeBook, type PersonalBook } from "./personal-book";
+import SourceLibrary from "./source-library";
+import playerBookIndex from "./player-book-index.json";
 import { deckCards, eventSlots, initialDeck, readDeck, retainEvents, supportsWaveSelection, type DeckOptions } from "./decks";
 import {
   bonusStages,
@@ -464,7 +466,9 @@ function GameConfig({
           <h2>난이도</h2>
         </div>
         <p>
-          {below ? "던전스 빌로우는 신참 없이 시작합니다. 보스 배틀을 함께 사용하면 최대 4장까지 추가합니다." : "난이도를 고르면 신참 카드 기본 구성이 채워집니다."}
+          {below ? "던전스 빌로우는 신참 없이 시작합니다. 보스 배틀을 함께 사용하면 최대 4장까지 추가합니다." : state.mode === "chronicle" && stageById[state.stageId].book === "boss" && state.stageId <= 30
+            ? "같은 챕터에서 패배한 시나리오마다 기본 구성에 신참 2장을 더하세요(총 12장까지). 새 챕터는 난이도 기본값으로 시작합니다."
+            : "난이도를 고르면 신참 카드 기본 구성이 채워집니다."}
         </p>
       </div>
 
@@ -564,6 +568,10 @@ function GameConfig({
               <span key={clan}>{clan}</span>
             ))}
           </div>
+          {stageById[state.stageId].clanBan && <details className="faction-note">
+            <summary>다른 확장의 클랜을 쓸 때</summary>
+            <p>이번 시나리오가 몬스터를 NPC로 사용하면, 그 몬스터를 졸개로 부리는 지휘관도 고를 수 없습니다. 예를 들어 해골이 NPC라면 해골을 부리는 지휘관도 제외합니다. 다른 플레이어가 단순히 졸개 클랜을 골랐다는 이유로는 지휘관이 금지되지 않습니다. (보스 배틀 전투 책자 8–9쪽)</p>
+          </details>}
         </div>
       )}
     </section>
@@ -891,10 +899,10 @@ function SetupScreen({
   const stageBannedClans = stage.clanBan
     ? stage.clanBan.split(" · ")
     : [];
-  const bannedClans =
-    state.mode === "chronicle" && currentChapter?.bannedClans.length
-      ? currentChapter.bannedClans
-      : stageBannedClans;
+  const bannedClans = [...new Set([
+    ...(state.mode === "chronicle" ? currentChapter?.bannedClans ?? [] : []),
+    ...stageBannedClans,
+  ])];
   const banScope =
     state.mode === "chronicle" && currentChapter?.bannedClans.length
       ? `연대기 ${currentChapter.id}장`
@@ -944,14 +952,18 @@ function SetupScreen({
         <section className="plain-section below-options" aria-label="진영 구성">
           <h2>진영 구성</h2>
           {stage.id === 39 ? <p>이 시나리오에서는 전원이 노조에 가입합니다.</p> : <>
-            <label>사신의 시종 수
+            <label>사신의 부하 수
               <select value={state.deck.minions} onChange={e=>onDeck({minions:Number(e.target.value), ...(Number(e.target.value) === 4 ? {union:false} : {})})}>
                 {[0,1,2,3,4].map(n=><option key={n} value={n}>{n}명</option>)}
               </select>
             </label>
             <label><input type="checkbox" checked={state.deck.union} disabled={state.deck.minions === 4} onChange={e=>onDeck({union:e.target.checked})}/>노조원이 1명 이상</label>
+            <p>본편 드래곤은 어느 진영이든 고를 수 있습니다. 다른 종류의 졸개에게 명령하는 <strong>지휘관</strong>은 사신의 부하가 될 수 없습니다.</p>
+            <details className="faction-note"><summary>지휘관 클랜과 사신 예외 보기 · 해금 내용</summary>
+              <p>늑대인간(강아지), 뱀파이어(박쥐), 슬라임 대왕(슬라임)은 사용할 수 있는 시나리오에서 노조원으로 셉니다. 사신(해골)은 진영을 고르지 않으므로 어느 쪽 인원에도 넣지 않습니다. 시나리오의 클랜 금지는 그대로 적용합니다.</p>
+            </details>
           </>}
-          <p>길드 덱에 수확 {(stage.id===39 ? 0 : state.deck.minions)*2}장, 조합비 {stage.id===39 || state.deck.union ? 2 : 0}장. 노조원은 각자 전술 덱에 촘프폴리오 1장을 넣습니다.</p>
+          <p>길드 덱에 수확 {(stage.id===39 ? 0 : state.deck.minions)*2}장, 조합비 {stage.id===39 || state.deck.union ? 2 : 0}장. 노조원은 각자 전술 덱에 촘폴리오 1장을 넣습니다.</p>
         </section>
       )}
 
@@ -1479,7 +1491,7 @@ function RulebookDialog({
 }) {
   const [page, setPage] = useState(1);
   const [original,setOriginal] = useState(false);
-  const [volume, setVolume] = useState<"player" | "below">("player");
+  const [volume, setVolume] = useState<"player" | "below" | "originals">("player");
   const below = volume === "below";
   const [importMessage,setImportMessage] = useState("");
   const importFile = useRef<HTMLInputElement>(null);
@@ -1493,7 +1505,7 @@ function RulebookDialog({
     } catch { setImportMessage("불러오지 못했습니다. 개인판 JSON 파일과 기기 저장 공간을 확인해 주세요."); }
     if (importFile.current) importFile.current.value = "";
   }
-  const pageCount = below ? 24 : 35;
+  const pageCount = below ? 24 : playerBookIndex.pageCount;
   const contents = below ? [
     {title:"책자 안내", detail:"참고서 사용법", page:1},
     {title:"구성물과 진영", detail:"수확 · 조합비 · 왕좌", page:2},
@@ -1501,7 +1513,7 @@ function RulebookDialog({
     ...stages.filter(s=>s.book === "below").map(s=>({title:s.code+" "+s.title, detail:"준비 · 두 웨이브",page:s.page})),
     {title:"결말과 해금", detail:"스포일러 · 지시가 있을 때",page:19},
     {title:"행동 참조", detail:"확장 행동",page:24},
-  ] : rulebookSections;
+  ] : [...rulebookSections, ...playerBookIndex.sections];
   const activeSection = contents.filter(section=>section.page <= page).at(-1);
   const pageStageRef = useRef<HTMLDivElement>(null);
 
@@ -1529,18 +1541,19 @@ function RulebookDialog({
       >
         <header>
           <div>
-            <small>{below ? (personal ? "24쪽 개인판 · 이 기기" : "24쪽 한국어 참고서") : "35쪽 통합본"}</small>
+            <small>{volume === "originals" ? "기기에 보관하는 원서 지면" : below ? (personal ? "24쪽 개인판 · 이 기기" : "24쪽 한국어 참고서") : `${pageCount}쪽 · 빠른 참조와 상세 규칙`}</small>
             <select className="book-picker" aria-label="룰북 선택" value={volume}
-              onChange={e=>{setVolume(e.target.value === "below" ? "below" : "player");setPage(1);}}>
+              onChange={e=>{setVolume(e.target.value === "originals" ? "originals" : e.target.value === "below" ? "below" : "player"); setPage(1); setOriginal(false);}}>
               <option value="player">플레이어 룰북</option>
               <option value="below">던전스 빌로우</option>
+              <option value="originals">원본 자료집</option>
             </select>
           </div>
           <button type="button" onClick={onClose} aria-label="룰북 닫기">
             ×
           </button>
         </header>
-        <div className="rulebook-body">
+        {volume === "originals" ? <SourceLibrary/> : <div className="rulebook-body">
           <nav aria-label="룰북 목차">
             {contents.map((section) => (
               <button
@@ -1576,18 +1589,18 @@ function RulebookDialog({
               >
                 다음 →
               </button>
-              {originalPage ? <PageLanguage original={original} onChange={setOriginal}/> : <a
+              <div className="book-tools">{originalPage && <PageLanguage original={original} onChange={setOriginal}/>}<a
                 href={`${asset(below ? "/rulebooks/below-guide.pdf" : "/rulebooks/player-rulebook.pdf")}#page=${page}`}
                 target="_blank"
                 rel="noreferrer"
               >
                 {below && personal ? "참고서 PDF" : "PDF"} ↗
-              </a>}
+              </a></div>
             </div>
             <div className="rulebook-page-stage" ref={pageStageRef}>
               {below && page === 1 && <div className="book-import">
                 <button type="button" onClick={()=>importFile.current?.click()}>{personal ? "개인판 교체" : "내 개인판 연결"}</button>
-                <span role="status">{importMessage || "개인판 JSON 파일을 선택하세요. 책자는 이 기기에만 저장됩니다."}</span>
+                <span role="status">{importMessage || (personal && !personal.originalPages?.[1] ? "이 기기에 구판이 연결돼 있습니다. 최신 개인판 파일로 교체하면 교정 내용과 원서 24쪽을 함께 볼 수 있습니다." : "던전스 빌로우 개인판(.ktlbook 또는 .json)을 선택하세요. 이 기기에만 저장됩니다.")}</span>
                 <input hidden type="file" ref={importFile} onChange={e=>void attach(e.target.files?.[0])}/>
               </div>}
               <img
@@ -1598,7 +1611,7 @@ function RulebookDialog({
               />
             </div>
           </div>
-        </div>
+        </div>}
       </section>
     </div>
   );
@@ -1805,6 +1818,7 @@ function RewardDialog({
         </small>
         <h2>{chapter.reward}</h2>
         <p>{chapter.rewardText}</p>
+        {chapter.rewardNotes && <ul className="reward-notes">{chapter.rewardNotes.map(note=><li key={note}>{note}</li>)}</ul>}
         {chapter.rewardReference && (
           <RewardSizeReference reference={chapter.rewardReference} dialog />
         )}

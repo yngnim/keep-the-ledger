@@ -12,6 +12,8 @@ import ts from "typescript";
 const app = new URL("../app/", import.meta.url);
 const require = createRequire(import.meta.url);
 const overrides = new Map();
+overrides.set("./source-library", { default: () => null });
+overrides.set("./player-book-index.json", JSON.parse(readFileSync(new URL("player-book-index.json", app), "utf8")));
 function load(file, testExports = "", readDependency = (id) => overrides.get(id) ?? require(id)) {
   const url = new URL(file, app);
   const filename = fileURLToPath(url);
@@ -34,6 +36,11 @@ test("private scenario sheets accept legacy Korean-only books and only complete,
   const originals=Object.fromEntries(scenarios.map(n=>[n,pages[0]]));
   assert.deepEqual(parseBook(old),old);
   assert.deepEqual(parseBook({...old,originalPages:originals}).originalPages,originals);
+  const complete = Object.fromEntries(pages.map((image,i)=>[String(i+1),image]));
+  assert.deepEqual(parseBook({...old,originalPages:complete}).originalPages,complete);
+  assert.throws(()=>parseBook({...old,originalPages:{...complete,"24":"https://example.com/unsafe.webp"}}));
+  const {24:missing, ...incomplete}=complete;
+  assert.throws(()=>parseBook({...old,originalPages:{...incomplete,"25":missing}}));
   assert.throws(()=>parseBook({...old,originalPages:{"7":pages[0]}}));
   assert.throws(()=>parseBook({...old,originalPages:{...originals,10:"https://example.com/page.webp"}}));
 });

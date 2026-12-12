@@ -19,9 +19,12 @@ export function parseBook(raw: unknown): PersonalBook {
     throw new Error("던전스 빌로우 개인판 파일을 확인해 주세요.");
   }
   const originals = book.originalPages;
-  if (originals !== undefined && (!originals || typeof originals !== "object" || Array.isArray(originals) ||
-      Object.keys(originals).length !== 12 || !Array.from({length:12},(_,i)=>i+7).every(n=>webpImage(originals[String(n)])))) {
-    throw new Error("원문 시나리오 12쪽을 확인해 주세요.");
+  if (originals !== undefined) {
+    const count = originals && typeof originals === "object" && !Array.isArray(originals) ? Object.keys(originals).length : 0;
+    if ((count !== 12 && count !== 24) ||
+        !Array.from({length:count},(_,i)=>i+(count===12?7:1)).every(n=>webpImage(originals[String(n)]))) {
+      throw new Error("원문 전체 24쪽 또는 기존 시나리오 12쪽을 확인해 주세요.");
+    }
   }
   return {format: book.format, version: 1, pages:book.pages, stories:book.stories,
           ...(originals ? {originalPages:originals} : {})};
